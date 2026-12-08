@@ -1,8 +1,7 @@
-"""Reproduce the submission offline: python make_vectors.py
+"""Build the stock and investor vectors: python make_vectors.py
 
-Only the four supplied CSVs and external.parquet are read. The pretrained model
-is not downloaded or loaded here: its dated-filing embeddings are frozen in the
-single permitted external file. All decompositions are deterministic float64.
+This reads the four supplied CSVs and the text features in external.parquet.
+The calculations use float64 and do not need a model download or internet access.
 """
 from __future__ import annotations
 
@@ -17,7 +16,7 @@ from threadpoolctl import threadpool_limits
 ROOT = Path(__file__).resolve().parent
 K = 16
 FINAL_CUTOFF = '2026-03-02'
-# Selected using the historical experiments described in design.md.
+# These settings gave the best historical results; see design.md.
 CONFIG = dict(method='svd_ridge', ridge=1.0, residual=0.5, history=0.0,
               row_power=0.5, column_power=0.3, content_power=1.0, rank=14, activity=1.0)
 
@@ -40,15 +39,14 @@ def load_inputs(root=ROOT):
 
 
 def snapshot(companies, managers, holdings, filings, cutoff, history=0.0):
-    """Latest *public* filing per manager; non-filers are not negative labels."""
+    """Build ownership data from each manager's latest public report."""
     mi = {v: i for i, v in enumerate(managers.manager_id)}
     si = {v: i for i, v in enumerate(companies.stock_id)}
     public = filings.loc[filings.filing_date <= cutoff]
     latest = public.sort_values('quarter_end').drop_duplicates('manager_id', keep='last')
     last_quarter = latest.set_index('manager_id').quarter_end.to_dict()
     reference_quarter = max(last_quarter.values())
-    # Stocks listed after the observed reporting quarter had no opportunity to
-    # appear. Exclude those structural zeros from factorization and regression.
+    # A stock that had not listed by this quarter could not appear in a report.
     warm = (companies.status.eq('established') | companies.listing_date.le(reference_quarter)).to_numpy()
     y = np.zeros((len(managers), len(companies)), dtype=np.float64)
     h = holdings.loc[holdings.filing_date <= cutoff]
@@ -56,7 +54,7 @@ def snapshot(companies, managers, holdings, filings, cutoff, history=0.0):
         if r.quarter_end == last_quarter.get(r.manager_id):
             y[mi[r.manager_id], si[r.stock_id]] = 1.0
     if history:
-        # A manager-quarter without a filing contributes nothing to the mean.
+        # Average only the quarters in which the manager filed a report.
         numerator = np.zeros_like(y)
         denominator = np.zeros(len(managers))
         quarters = sorted(public.quarter_end.unique(), reverse=True)
@@ -77,13 +75,13 @@ def normalize(x):
 
 
 def equal_norm_vectors(p, q, stock_radius):
-    """Embed rank-14 dot products into 16D cosine without changing any ranking.
+    """Add two coordinates so cosine keeps the original score ordering.
 
-    The manager-only and stock-only padding coordinates are orthogonal, making
-    every cosine p_i.q_s / (R_manager * R_stock), a common positive scaling.
+    One extra coordinate is used by managers and the other by stocks.
+    Their product is zero, so cosine is p_i.q_s / (R_manager * R_stock).
     """
     manager_radius = max(float(np.linalg.norm(p, axis=1).max()) * 1.01, 1.0)
-    # The bound is fitted on training data, never on the future IPO vectors.
+    # Calculate the length bound from training data.
     stock_radius = max(float(stock_radius) * 1.01, 1.0)
     assert np.linalg.norm(q, axis=1).max() <= stock_radius + 1e-10
     manager_pad = np.sqrt(np.maximum(0, manager_radius**2 - np.square(p).sum(1)))
@@ -100,7 +98,7 @@ def build_vectors(inputs, cutoff=FINAL_CUTOFF, config=None):
     companies, managers, holdings, filings, external, embedding = inputs
     y, warm, observed, latest = snapshot(companies, managers, holdings, filings, cutoff, c['history'])
     train = np.flatnonzero(warm)
-    # Cold-start features do not participate in fitting centering or SVD.
+    # Fit the centering using training stocks only.
     x = normalize(embedding)
     mean = x[train].mean(0)
     x = normalize(x - mean)
@@ -121,7 +119,7 @@ def build_vectors(inputs, cutoff=FINAL_CUTOFF, config=None):
         target /= np.maximum(target.sum(1, keepdims=True), 1.0) ** c['row_power']
         target /= np.maximum(y[:, train].sum(0, keepdims=True), 1.0) ** c['column_power']
         u, s, vt = svd(target, full_matrices=False, lapack_driver='gesvd')
-        # Fix each otherwise arbitrary SVD sign for stable serialized coordinates.
+        # Keep the SVD signs consistent between runs.
         for j in range(min(c['rank'], len(s))):
             pivot = np.argmax(np.abs(vt[j]))
             if vt[j, pivot] < 0:
@@ -134,8 +132,7 @@ def build_vectors(inputs, cutoff=FINAL_CUTOFF, config=None):
         p[observed] = p_observed
         q_train = vt[:rank].T * root_s
         kernel = x[train] @ x[train].T
-        # Add the empirical training-factor mean as a fixed intercept; ridge
-        # learns deviations from that mean using normalized content features.
+        # Predict stock factors relative to their training mean.
         q_mean = q_train.mean(0)
         coefficients = np.linalg.solve(kernel + c['ridge'] * np.eye(len(train)), q_train - q_mean)
         q = (x @ x[train].T) @ coefficients + q_mean
@@ -143,16 +140,14 @@ def build_vectors(inputs, cutoff=FINAL_CUTOFF, config=None):
         # ||x||<=1 implies ||x B + mean|| <= ||B||_2 + ||mean||.
         stock_radius = max(float(np.linalg.norm(mapping, ord=2) + np.linalg.norm(q_mean)),
                            float(np.linalg.norm(q_train, axis=1).max()))
-        # Existing companies additionally retain observed collaborative structure.
+        # Blend the text prediction with the factor from observed holdings.
         q[train] += c['residual'] * (q_train - q[train])
         if c.get('activity', 0):
             historical_ipos = warm & companies.status.ne('established').to_numpy()
             if historical_ipos.sum() >= 5:
                 activity = np.log1p(y[:, historical_ipos].sum(1))
             else:
-                # Before any IPO ownership is observable, concentration in the
-                # widely-held established universe is a large-cap-style proxy.
-                # Its sign and strength are selected on historical IPO outcomes.
+                # With too few past IPOs, use holdings breadth as a fallback.
                 activity = -np.log1p(y[:, train].sum(1))
             activity = (activity - activity[observed].mean()) / max(activity[observed].std(), 1e-12)
             activity[~observed] = 0.0

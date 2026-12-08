@@ -1,36 +1,38 @@
-# Design: Who Should Be in the Room
+# HW4 design
 
-Anil Aleti — U20240150
+Anil Aleti - U20240150
 
-## Evidence and cutoffs
+## Data
 
-I combine implicit ownership patterns with company descriptions. For the final model, I use the December 2025 reporting quarter: all 200 investors' reports were public by 2 March 2026. A reported position is one; an absent position in a filed report is zero. This is implicit non-ownership, not proof of dislike. I do not use dollar values, shares, or the supplied December manager aggregates as features.
+I used the December 2025 holdings for the final fit. All 200 reports were public by 2 March 2026. I marked a reported holding as 1 and a missing position in a filed report as 0. A zero only tells me that no position was reported; it does not tell me why. I used ownership rather than dollar values or share counts, since the tests ask whether an investor holds a stock.
 
-`external.parquet` contains one record per company: literal SEC filing passages, publication date, cutoff, accession, URL, document hash, excerpt hash, and frozen text embeddings. The 100 established companies use annual reports filed by 30 June 2025, allowing historical validation without future text. The 97 IPO companies use strictly pre-listing prospectuses. Exhibit-only amendments and misleading filing-fee primary-document links were replaced with complete eligible prospectuses; excerpts were audited. No current company attributes from the submissions index enter the model. The index only locates historical filings. Requests used the required personal User-Agent and serial spacing of at least 0.22 seconds.
+Holdings cannot describe an IPO that has not traded yet, so I also used SEC filings. For the 100 established stocks, I chose annual reports filed by 30 June 2025. This kept their text usable in the earlier validation windows. For IPOs, I used prospectuses published before the listing date. Some amendments contained only exhibits, and some index entries pointed to filing-fee documents. I checked these and used complete eligible prospectuses instead.
 
-I ran `sentence-transformers/all-MiniLM-L6-v2` locally at revision `7dbbc90392e2f80f3d3c277d6e90027e55de9125`. Up to ten evenly spaced 220-token chunks represent each excerpt. I average their normalized 384-dimensional outputs and normalize again. The model receives actual filing text, never a company-knowledge question. Source URLs and dates are recorded individually in the parquet file.
+`external.parquet` stores the passages, URLs, dates, cutoffs, accession numbers, document and passage hashes, and text features. I used the current SEC index to locate older filings, not as a source of current company features. Requests included my name and email and were spaced at least 0.22 seconds apart.
 
-## Construction and objectives
+I ran `sentence-transformers/all-MiniLM-L6-v2` locally at revision `7dbbc90392e2f80f3d3c277d6e90027e55de9125`. For each passage, I took up to ten evenly spaced chunks of 220 tokens. I averaged their normalized 384-dimensional vectors and normalized the average. The input was the actual filing text.
 
-Let Y be the investor-by-training-stock binary ownership matrix, with row counts n_i and column counts m_s. Form
+## Building the vectors
+
+I started with an investor-by-stock ownership matrix Y. Let n_i be an investor's number of holdings and m_s be a stock's number of holders. I used
 
 `T_is = Y_is / (max(n_i,1)^0.5 * max(m_s,1)^0.3)`.
 
-This reduces dominance by broad portfolios and widely held stocks. A rank-13 SVD minimizes `||T - A V^T||_F^2`; split the singular values' square roots between investor factors A and stock factors V.
+This reduces the influence of investors with many holdings and stocks that almost everyone owns. A rank-13 SVD minimizes `||T - A V^T||_F^2`. I split the square roots of the singular values between investor factors A and stock factors V.
 
-Center the text embeddings using training stocks only, then normalize each centered row x_s. With v_bar the training-stock factor mean, fit
+I centered the text vectors using training companies only, then normalized each row x_s. With v_bar equal to the mean training-stock factor, I fitted ridge regression:
 
 `min_B ||X_train B - (V - v_bar)||_F^2 + ||B||_F^2`.
 
-Thus `f_s = x_s B + v_bar` supplies factors for every company. A known stock receives `(f_s + v_s)/2`; a cold-start listing receives f_s. No held-out company participates in fitting the centering, SVD, or ridge map.
+The text-based stock factor is `f_s = x_s B + v_bar`. For a stock with holdings data, I used `(f_s + v_s)/2`. For a new IPO, I used f_s alone. The held-out IPOs did not take part in fitting the centering, SVD, or regression.
 
-The fourteenth coordinate captures IPO participation. Its investor value is the standardized `log(1 + prior IPO holdings count)`, multiplied by the median across training stocks of the standard deviation of `A V^T` across investors. The stock coordinate is one for either IPO cohort and zero for established stocks. Before IPO ownership is observable, the historical fallback is standardized negative log-established-stock breadth. A manager without the current public reporting quarter receives the observed cohort's mean factors and neutral activity, rather than negative labels.
+The fourteenth coordinate accounts for IPO participation. For investors, I standardized `log(1 + number of prior IPO holdings)` and scaled it by the median, across training stocks, of the standard deviation of `A V^T` across investors. The stock coordinate is 1 for IPOs and 0 for established stocks. In early validation windows without enough prior IPOs, I used standardized negative log-holdings breadth instead. Investors missing the current public report received mean preference factors and neutral activity.
 
-Two orthogonal padding coordinates make all investor vectors share one radius and all stock vectors another. Their cross-products vanish, so cosine is exactly the constructed 14-dimensional dot product divided by one common positive constant. This preserves activity and preference scores without company-dependent normalization changing rankings. The stock radius uses a training-only operator-norm bound, not future IPO features. Thirteen preference factors, one activity factor, and two padding coordinates produce exactly 16 dimensions. Compression sacrifices finer preferences and rare company distinctions.
+I added two more coordinates to make vector lengths equal within each side. One is used only by investors, and the other only by stocks. Their cross-products are zero, so cosine becomes the original 14-dimensional score divided by a common positive constant. The stock-length bound uses training data only. This gives 13 preference coordinates, one activity coordinate, and two padding coordinates: 16 in total. The small space can lose differences between niche companies or investor strategies.
 
-## Experiments and limitations
+## Checking the approach
 
-I compared 171 predefined settings spanning ridge strength, collaborative blending, portfolio/popularity scaling, activity strength, and a content-profile baseline. Selection maximized the equal-weight mean of the three tasks across these windows:
+I compared 171 settings for ridge strength, stock-factor blending, ownership scaling, and activity strength, including a content-profile baseline. I picked the highest average across the three tasks and these windows:
 
 | Decision date | Outcome quarter | Eligible IPOs | Test 1 | Test 2 | Test 3 proxy |
 |---|---|---:|---:|---:|---:|
@@ -38,6 +40,6 @@ I compared 171 predefined settings spanning ridge strength, collaborative blendi
 | 2025-09-30 | 2025-12-31 | 6 | 0.663 | 0.814 | 0.604 |
 | 2025-11-18 | 2025-12-31 | 4 | 0.882 | 0.826 | 0.631 |
 
-The separable breadth-plus-popularity baseline scored 0.500 on Test 2 throughout; its Test 3 scores were 0.568, 0.533, and 0.571. Training uses only reports already public at each decision date; IPOs without a reporting opportunity are excluded from training. Test 3 follows eligibility and popularity-group rules, but lacks corporate-action exclusions; the last window has a shorter horizon. Windows overlap, IPO samples are small, and tuning makes these development estimates optimistic. They are not hidden-test scores.
+A simple investor-breadth plus stock-popularity baseline scored 0.500 on Test 2 in every window. I refitted using reports public by each decision date and excluded stocks that had not listed by the training quarter. Each held-out IPO used pre-listing text.
 
-Reproduction uses only supplied files and the single external parquet, deterministic float64 decompositions, fixed seeds, and one numerical-computation thread. No model weights or network access are required. The audit checks source cutoffs, format, word limits, future-information invariance, and independent offline reconstruction.
+These are development results, not hidden-test scores. The samples are small and overlap. Test 3 does not include corporate-action exclusions, and the last window has a shorter horizon. Choosing settings on these results also makes them optimistic. The final code uses fixed seeds, float64 calculations, and one computation thread. It reproduces the tables offline from the supplied data and `external.parquet`.
