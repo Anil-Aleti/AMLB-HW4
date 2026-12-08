@@ -1,0 +1,10 @@
+.venv/
+.cache/
+__pycache__/
+submission/
+*.zip
+.env
+SOURCE_COMMIT.txt
+data/
+HW4_handout.md
+SUBMISSION.md
