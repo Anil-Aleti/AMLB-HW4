@@ -17,7 +17,7 @@ from threadpoolctl import threadpool_limits
 ROOT = Path(__file__).resolve().parent
 K = 16
 FINAL_CUTOFF = '2026-03-02'
-# Selected by the historical comparison implemented in validate.py.
+# Selected using the historical experiments described in design.md.
 CONFIG = dict(method='svd_ridge', ridge=1.0, residual=0.5, history=0.0,
               row_power=0.5, column_power=0.3, content_power=1.0, rank=14, activity=1.0)
 

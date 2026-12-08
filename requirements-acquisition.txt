@@ -1,8 +1,0 @@
-# Optional: only for rebuilding external.parquet from public SEC filings.
--r requirements.txt
-requests==2.34.2
-beautifulsoup4==4.15.0
-lxml==6.2.1
-torch==2.15.0
-sentence-transformers==6.3.0
-transformers==5.27.0
