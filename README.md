@@ -1,29 +1,50 @@
-# HW4: Who Should Be in the Room
+# AMLB HW4: Who Should Be in the Room
 
-**Anil Aleti · U20240150 · Individual submission**
+Anil Aleti - U20240150
 
-The submitted stock and manager vectors share a 16-dimensional space. Every
-investor–stock score is the cosine of the corresponding two rows. No separate
-model, bias, filtering rule, or reranker is used at evaluation time.
+This project builds a shared 16-dimensional embedding space for 197 stocks and
+200 institutional investors. Investor-stock pairs are ranked by cosine similarity.
+The main challenge is representing new IPOs that have no holdings history.
 
-## Reproduce the tables offline
+## Approach
 
-Tested with Python 3.13. Install dependencies before disconnecting the network:
+The model combines a rank-13 SVD of weighted ownership data with company text
+features. Ridge regression maps the text features into the stock-factor space,
+so a new listing can receive a vector without any observed holders. An additional
+coordinate represents IPO participation, and two padding coordinates preserve
+the resulting rankings when the vectors are scored using cosine similarity.
+
+Company text comes from dated SEC annual reports and pre-IPO prospectuses.
+The text encoder is `sentence-transformers/all-MiniLM-L6-v2` at revision
+`7dbbc90392e2f80f3d3c277d6e90027e55de9125`. Source passages, filing dates,
+URLs, hashes, and precomputed embeddings are stored in `external.parquet`.
+The full construction and historical results are in [design.md](design.md).
+
+## Data and setup
+
+Place the four supplied CSV files in `data/`:
+
+```text
+data/
+  companies.csv
+  manager_info.csv
+  holdings.csv
+  filings.csv
+```
+
+Alternatively, `python bootstrap_data.py` downloads them from the pinned
+[assignment repository](https://github.com/nikhilgeorge2/PlakshaAMLB-Monsoon2026/tree/03da750800523367e1c75657031b6cec05b43541/homework/hw4).
+
+Tested with Python 3.13. In PowerShell:
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-Place the four instructor-supplied files in `data/`:
-`companies.csv`, `manager_info.csv`, `holdings.csv`, and `filings.csv`.
-They are deliberately not duplicated in this repository. If needed,
-`python bootstrap_data.py` downloads unmodified copies from instructor commit
-`03da750800523367e1c75657031b6cec05b43541`; this optional setup command needs
-network access. It refuses to replace a differing existing file.
+On Linux or macOS, use `.venv/bin/python` in place of the Windows interpreter path.
 
-With those files and the committed `external.parquet` available, these commands
-run without network access or pretrained model weights:
+## Generate and check the vectors
 
 ```powershell
 .\.venv\Scripts\python.exe make_vectors.py
@@ -31,55 +52,46 @@ run without network access or pretrained model weights:
 .\.venv\Scripts\python.exe verify_submission.py
 ```
 
-On Linux/macOS use `.venv/bin/python` instead of the Windows interpreter path.
-`make_vectors.py --output-dir PATH` writes a reproduction without replacing the
-submitted tables. Reproduction is required to differ by at most `1e-5` per number.
+After installing dependencies, these commands run offline using the supplied
+data and `external.parquet`. Model weights are not needed. To write the tables
+to a different directory, use `make_vectors.py --output-dir PATH`.
 
-## Files and provenance
+## Validation
 
-- `stocks.csv`, `managers.csv`: the actual scored tables.
-- `design.md`, `answers.md`: the written submission.
-- `make_vectors.py`: deterministic, offline construction from supplied inputs
-  and the one permitted external data file.
-- `external.parquet`: literal dated filing excerpts, source URLs, publication
-  dates, accession numbers, hashes, exact model revision, and frozen embeddings.
-- `validate.py`: temporal analogues of all three evaluation tasks. Validation
-  results are described in `design.md`; temporary results stay under `.cache/`.
-- `verify_submission.py`: format, provenance, word-count and offline-reproduction
-  audit. Before GitHub publication, `--allow-pending-github` permits only the two
-  temporarily unfinished repository-identification lines.
-- `check_tables.py`: the instructor's unmodified format checker.
+Run `python validate.py` to compare the model settings on historical windows
+with decisions dated 30 June, 30 September, and 18 November 2025. Each window
+uses only reports public by its decision date. The comparison covers IPO
+investor ranking, company-specific matching, and new holdings.
 
-Source assignment: [instructor repository](https://github.com/nikhilgeorge2/PlakshaAMLB-Monsoon2026/tree/main/homework/hw4).
+The selected model had a mean development score of 0.701 across the three tasks
+and windows. These are tuning results from small, overlapping samples. The
+new-holdings test is a proxy because corporate-action exclusions are unavailable.
+Detailed scores and limitations are recorded in `design.md`.
 
-## Optional external-data acquisition
+## Rebuild the text features
 
-Acquisition is separate from offline reproduction and is included for auditing.
-It requires internet access and the heavier optional dependencies:
+This step is optional and requires internet access:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-acquisition.txt
-$env:SEC_USER_AGENT = 'Your actual name your-actual-email@example.org'
+$env:SEC_USER_AGENT = 'Your name your-email@example.org'
 .\.venv\Scripts\python.exe acquire_external.py
 .\.venv\Scripts\python.exe embed_external.py
 ```
 
-Use your own real contact details. SEC requests are serial and spaced at least
-0.22 seconds apart. Contact details are read from the environment and are not
-written into the submitted data or code. The model is
-`sentence-transformers/all-MiniLM-L6-v2`, revision
-`7dbbc90392e2f80f3d3c277d6e90027e55de9125`, run locally on CPU. Its input is
-actual filing text, never a request for facts about a named company.
+Use your own name and email for SEC requests. The downloader spaces requests
+at least 0.22 seconds apart and selects filings by publication date. The encoder
+runs locally on CPU. Downloads and model weights stay in `.cache/`.
 
-Only archived filings dated by the applicable cutoff provide company features.
-Today's SEC submissions index is used to locate historic documents; current
-company attributes from that index are not features. Full downloads, model
-weights, supplied CSVs, environments, and temporary artifacts are ignored by Git.
+## Files
 
-## Moodle upload
-
-Upload `stocks.csv`, `managers.csv`, `design.md`, and `answers.md`.
-The first two lines of `answers.md` identify the GitHub repository and the
-reproducible code commit that was pushed before those headers were written.
-A later answers-only commit may therefore be at the tip of `main`. The generator,
-tables and `external.parquet` are present at the referenced code commit.
+- `stocks.csv`, `managers.csv`: the final 16-dimensional vectors.
+- `make_vectors.py`: offline vector construction.
+- `external.parquet`: sourced company text and frozen text features.
+- `design.md`, `answers.md`: method, experiments, and written answers.
+- `validate.py`: historical model comparison.
+- `check_tables.py`: the supplied format checker.
+- `verify_submission.py`: checks for format, word limits, source dates, future
+  information entering fitted vectors, and offline reproducibility.
+- `acquire_external.py`, `refine_excerpts.py`, `embed_external.py`: filing
+  collection, passage extraction, and text encoding.

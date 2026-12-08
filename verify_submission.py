@@ -1,8 +1,4 @@
-"""Audit format, provenance, word limits and actual offline reproducibility.
-
-Use --allow-pending-github only before the user supplies a repository. Final
-submission checks require a real repository URL and a 40-character commit hash.
-"""
+"""Check table format, source dates, word limits and offline reproducibility."""
 from __future__ import annotations
 
 import argparse
